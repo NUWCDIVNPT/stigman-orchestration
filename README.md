@@ -59,7 +59,7 @@ Container images are downloaded on first run. The orchestration has successfully
 bootstrapped when the STIG Manager API prints a `started` message like:
 
 ```
-{"date":"...","level":3,"component":"index","type":"started","data":{"durationS":...,"port":54000,"api":"/api","client":"/","documentation":"/docs"}}
+{"date":"...","level":3,"component":"server","type":"started","data":{"durationS":...}}
 ```
 
 ## Authenticating to STIG Manager
@@ -71,6 +71,15 @@ https://localhost/stigman/
 ```
 
 The web app redirects you to Keycloak to authenticate.
+
+STIG Manager ships two web UIs that share the same API and data: the legacy UI at
+`/stigman/` and a preview of the new UI at:
+
+```
+https://localhost/stigman/client-v2/
+```
+
+One sign-in covers both.
 
 ### Username / password (with self-registration)
 
@@ -124,7 +133,13 @@ docker compose down -v && docker compose up
 
 ### nginx — [`nginx/nginx.conf`](nginx/nginx.conf)
 
-nginx terminates TLS and reverse-proxies `/stigman/` and `/kc/`. It forwards the
+nginx terminates TLS and reverse-proxies `/stigman/` and `/kc/`. The `/stigman/` prefix
+is removed before forwarding, because the API serves `/api`, `/client-v2` and `/docs` at
+its own root. Everything under `/stigman/client-v2/` must reach the API: the new UI's
+deep links (such as `/stigman/client-v2/collections/12`) are extensionless paths that the
+API answers with the client's `index.html`. The `/stigman/` location also carries the
+WebSocket upgrade headers and long read timeout that log streaming and Server-Sent Events
+need. It forwards the
 `X-Forwarded-*` headers Keycloak needs (see `KC_PROXY_HEADERS` below) and forwards any
 client certificate to Keycloak in the `ssl-client-cert` header.
 
@@ -152,6 +167,7 @@ you configure those two OIDC provider URLs separately:
 | `STIGMAN_OIDC_PROVIDER` | Back channel (API → Keycloak, container network) | `http://keycloak:8080/realms/stigman` |
 | `STIGMAN_CLIENT_OIDC_PROVIDER` | Front channel (browser → Keycloak via the proxy) | `https://localhost/kc/realms/stigman` |
 | `STIGMAN_CLIENT_ID` | OAuth clientId the web app sends; must match the realm's Client ID | `stig-manager` |
+| `STIGMAN_CLIENT_HISTORY_BASE` | Public URL path STIG Manager is served on. Gives the new UI hashless URLs (`/stigman/client-v2/collections/12` rather than `/stigman/client-v2/#/collections/12`), which survive link scanners and tools that drop everything after a `#`. Optional; the legacy UI ignores it. | `/stigman/` |
 
 > If `STIGMAN_CLIENT_OIDC_PROVIDER` is unset it defaults to `STIGMAN_OIDC_PROVIDER`. A
 > healthy API/back channel does **not** prove the front channel is correct — the browser
@@ -170,11 +186,34 @@ The Keycloak settings that make it work behind the proxy on `/kc` (for **Keycloa
 | `KC_HTTP_ENABLED=true` | Required when TLS terminates at the proxy |
 | `KC_HOSTNAME=https://localhost/kc` | Public base URL **including** the subpath; Keycloak builds all endpoint URLs from this |
 | `KC_HOSTNAME_BACKCHANNEL_DYNAMIC=true` | Resolve back-channel URLs (e.g. `jwks_uri`) from the request, so the API reaching Keycloak at `http://keycloak:8080` gets internal endpoints instead of the public `https://localhost/kc` ones. Without this the API fails OIDC discovery with `ECONNREFUSED`. |
-| `KC_SPI_X509CERT_LOOKUP_PROVIDER=nginx` | Read the client cert forwarded by nginx (for CAC/PIV) |
-| `KC_SPI_X509CERT_LOOKUP_NGINX_SSL_CLIENT_CERT=SSL-CLIENT-CERT` | Header name carrying the client cert |
+| `KC_SPI_X509CERT_LOOKUP__PROVIDER=nginx` | Read the client cert forwarded by nginx (for CAC/PIV) |
+| `KC_SPI_X509CERT_LOOKUP__NGINX__SSL_CLIENT_CERT=SSL-CLIENT-CERT` | Header name carrying the client cert |
+
+> SPI options use a double underscore between the SPI name, the provider name and the
+> property. Keycloak 26.3+ warns at startup about the older single-underscore form.
 
 > See the Keycloak [reverse proxy](https://www.keycloak.org/server/reverseproxy) and
 > [hostname](https://www.keycloak.org/server/hostname) guides for details.
+
+#### The `stig-manager` client
+
+Both web UIs sign in with the Authorization Code flow with PKCE, as the public client
+`stig-manager`. The realm registers wildcard Valid Redirect URIs (`http://*`,
+`https://*`) and Web Origins (`*`) for it, so the sample keeps working if you change the
+host, port or path.
+
+If you restrict them, these are the URIs STIG Manager redirects to, relative to wherever
+you serve it (`https://localhost/stigman/` in this sample):
+
+| Redirect URI | Used by |
+|--------------|---------|
+| `<stigman-url>/` | Legacy UI sign-in |
+| `<stigman-url>/reauth.html` | Legacy UI re-authentication |
+| `<stigman-url>/client-v2/` | New UI sign-in |
+| `<stigman-url>/client-v2/reauth.html` | New UI re-authentication popup |
+
+The new UI always returns to `client-v2/` after sign-in and then reopens the page the
+user asked for, so deep links need no wildcard.
 
 #### Authentication flow / CAC
 
@@ -209,8 +248,11 @@ To make this reachable at a real hostname, the main changes are:
 - **Keycloak public URL** — set `KC_HOSTNAME=https://your.host/kc`.
 - **STIG Manager front channel** — set `STIGMAN_CLIENT_OIDC_PROVIDER=https://your.host/kc/realms/stigman`.
   The back channel (`STIGMAN_OIDC_PROVIDER`) stays on the internal container URL.
+- **STIG Manager public path** — if you serve STIG Manager on a path other than
+  `/stigman/`, change the nginx `location` and `STIGMAN_CLIENT_HISTORY_BASE` to match.
 - **Client redirect URIs / web origins** — the demo `stig-manager` client uses wildcards;
-  restrict its Valid Redirect URIs and Web Origins to your host.
+  restrict its Valid Redirect URIs and Web Origins to your host (the four URIs are listed
+  under [The `stig-manager` client](#the-stig-manager-client)).
 - **Change the demo secrets** — the admin password (`KC_BOOTSTRAP_ADMIN_PASSWORD`), MySQL
   passwords, and any client secrets.
 - **Persist Keycloak** — the demo imports the realm into an ephemeral H2 database on each
