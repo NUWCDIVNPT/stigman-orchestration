@@ -28,6 +28,8 @@ services:
       # Initial admin (Keycloak 26 bootstrap admin env vars)
       - KC_BOOTSTRAP_ADMIN_USERNAME=admin
       - KC_BOOTSTRAP_ADMIN_PASSWORD=Pa55w0rd
+      # Embedded H2 file database: fine for a demo, not for production
+      - KC_DB=dev-file
       # Running behind a TLS-terminating reverse proxy (edge termination)
       - KC_PROXY_HEADERS=xforwarded
       - KC_HTTP_ENABLED=true
@@ -39,12 +41,12 @@ services:
       - KC_HOSTNAME_BACKCHANNEL_DYNAMIC=true
       # Let Keycloak read the client certificate forwarded by nginx (for CAC/PIV).
       # Harmless when no client cert is presented.
-      - KC_SPI_X509CERT_LOOKUP_PROVIDER=nginx
-      - KC_SPI_X509CERT_LOOKUP_NGINX_SSL_CLIENT_CERT=SSL-CLIENT-CERT
+      - KC_SPI_X509CERT_LOOKUP__PROVIDER=nginx
+      - KC_SPI_X509CERT_LOOKUP__NGINX__SSL_CLIENT_CERT=SSL-CLIENT-CERT
       # Dev convenience: don't cache themes/templates so the login theme can be
       # edited without rebuilding. Remove for production.
-      - KC_SPI_THEME_CACHE_THEMES=false
-      - KC_SPI_THEME_CACHE_TEMPLATES=false
+      - KC_SPI_THEME__CACHE_THEMES=false
+      - KC_SPI_THEME__CACHE_TEMPLATES=false
     command: start --import-realm
     volumes:
       - ./kc/stigman_realm.json:/opt/keycloak/data/import/stigman_realm.json
@@ -63,6 +65,10 @@ services:
       - STIGMAN_CLIENT_OIDC_PROVIDER=https://localhost/kc/realms/stigman
       # OAuth clientId the web app sends; must match the Client ID in the realm
       - STIGMAN_CLIENT_ID=stig-manager
+      # Public URL path nginx serves STIG Manager on. Gives the new web client
+      # (/stigman/client-v2/) hashless URLs, which survive link scanners and tools
+      # that drop everything after a "#". The legacy web client ignores it.
+      - STIGMAN_CLIENT_HISTORY_BASE=/stigman/
       - STIGMAN_CLASSIFICATION=U
       - STIGMAN_DB_HOST=mysql
       - STIGMAN_DB_USER=stigman
